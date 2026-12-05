@@ -15,13 +15,13 @@ class GuardTests(unittest.TestCase):
         self.clock_patch = patch("Payment_guard.time.time", return_value=NOW)
         self.clock_patch.start()
         self.addCleanup(self.clock_patch.stop)
-        self.policy = Policy(frozenset({PAYEE}), Decimal("50"), max_daily_usd=Decimal("75"))
+        self.policy = Policy(frozenset({PAYEE}), Decimal("50"), max_daily_usd=Decimal("75"), account_id="fake-source-a")
         self.store = ReplayStore()
 
     def check(self, amount="10.00", request_id="req1", nonce="nonce1",
               payee=PAYEE, policy=None, expires_at=NOW + 120, token=None):
         if token is None:
-            token = sign_approval(payee, amount, request_id, nonce, expires_at, SECRET)
+            token = sign_approval(payee, amount, request_id, nonce, expires_at, SECRET, account_id="fake-source-a")
         return authorize(payee, amount, self.policy if policy is None else policy,
                          request_id=request_id, approval_token=token,
                          approval_secret=SECRET, replay_store=self.store)
@@ -29,7 +29,7 @@ class GuardTests(unittest.TestCase):
     def test_approval_cannot_be_disabled_by_policy(self):
         with self.assertRaises(ValueError):
             Policy(frozenset({PAYEE}), Decimal("50"), require_approval=False,
-                   max_daily_usd=Decimal("75"))
+                   max_daily_usd=Decimal("75"), account_id="fake-source-a")
 
     def test_caller_cannot_override_trusted_clock(self):
         with self.assertRaises(TypeError):
@@ -72,16 +72,16 @@ class GuardTests(unittest.TestCase):
         self.assertFalse(self.check(request_id="req2", nonce="nonce1").allowed)
 
     def test_modified_signature_denied(self):
-        token = sign_approval(PAYEE, "10", "req1", "nonce1", NOW+120, SECRET)
+        token = sign_approval(PAYEE, "10", "req1", "nonce1", NOW+120, SECRET, account_id="fake-source-a")
         raw = bytearray(base64.urlsafe_b64decode(token))
         raw[5] ^= 1
         self.assertFalse(self.check(token=base64.urlsafe_b64encode(raw).decode()).allowed)
 
     def test_token_bound_to_exact_payment(self):
-        token = sign_approval(PAYEE, "10", "req1", "nonce1", NOW+120, SECRET)
+        token = sign_approval(PAYEE, "10", "req1", "nonce1", NOW+120, SECRET, account_id="fake-source-a")
         self.assertFalse(self.check(amount="11", token=token).allowed)
         self.assertFalse(self.check(request_id="req2", token=token).allowed)
-        p = Policy(frozenset({PAYEE, "other"}), Decimal("50"), max_daily_usd=Decimal("75"))
+        p = Policy(frozenset({PAYEE, "other"}), Decimal("50"), max_daily_usd=Decimal("75"), account_id="fake-source-a")
         self.assertFalse(self.check(payee="other", policy=p, token=token).allowed)
 
     def test_expired_or_too_long_lived_denied(self):
@@ -92,6 +92,25 @@ class GuardTests(unittest.TestCase):
         self.assertTrue(self.check(amount="50").allowed)
         self.assertFalse(self.check(amount="30", request_id="req2", nonce="nonce2").allowed)
         self.assertTrue(self.check(amount="25", request_id="req3", nonce="nonce3").allowed)
+
+    def test_cross_account_denied(self):
+        token = sign_approval(PAYEE, "10", "req1", "nonce1", NOW+120, SECRET,
+                              account_id="fake-source-a")
+        other = Policy(frozenset({PAYEE}), Decimal("50"),
+                       max_daily_usd=Decimal("75"), account_id="fake-source-b")
+        self.assertFalse(self.check(policy=other, token=token).allowed)
+        self.assertTrue(self.check(token=token).allowed)
+
+    def test_rolling_cap_across_midnight(self):
+        midnight = (NOW // 86400 + 1) * 86400
+        with patch("Payment_guard.time.time", return_value=midnight-1):
+            self.assertTrue(self.check(amount="50", expires_at=midnight+120).allowed)
+        with patch("Payment_guard.time.time", return_value=midnight+1):
+            self.assertFalse(self.check(amount="50", request_id="r2", nonce="n2",
+                                        expires_at=midnight+120).allowed)
+        with patch("Payment_guard.time.time", return_value=midnight+86400):
+            self.assertTrue(self.check(amount="50", request_id="r2", nonce="n2",
+                                       expires_at=midnight+86520).allowed)
 
     def test_missing_store_denied(self):
         self.assertFalse(authorize(PAYEE, "10", self.policy, request_id="x").allowed)
