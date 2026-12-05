@@ -22,10 +22,10 @@ class DurableGuardTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.path = os.path.join(self.tmp.name, "guard.db")
         self.store = SQLiteReplayStore(self.path)
-        self.policy = Policy(frozenset({PAYEE}), Decimal("50"), max_daily_usd=Decimal("60"))
+        self.policy = Policy(frozenset({PAYEE}), Decimal("50"), max_daily_usd=Decimal("60"), account_id="fake-source-a")
 
     def approve(self, request_id, nonce, amount="10.00", payee=PAYEE, store=None, policy=None):
-        token = sign_approval(payee, amount, request_id, nonce, NOW + 120, SECRET)
+        token = sign_approval(payee, amount, request_id, nonce, NOW + 120, SECRET, account_id="fake-source-a")
         return authorize(payee, amount, policy or self.policy, request_id=request_id,
                          approval_token=token, approval_secret=SECRET,
                          replay_store=store or self.store)
@@ -67,17 +67,17 @@ class DurableGuardTests(unittest.TestCase):
         self.assertFalse(self.approve("r2", "n2").allowed)
 
     def test_zero_daily_cap_fails_closed(self):
-        policy = Policy(frozenset({PAYEE}), Decimal("50"))
+        policy = Policy(frozenset({PAYEE}), Decimal("50"), account_id="fake-source-a")
         self.assertFalse(self.approve("r1", "n1", policy=policy).allowed)
 
     def test_transaction_limits_handle_large_values_without_overflow(self):
         policy = Policy(frozenset({PAYEE}), Decimal("90000000000000"),
-                        max_daily_usd=Decimal("90000000000000"))
+                        max_daily_usd=Decimal("90000000000000"), account_id="fake-source-a")
         result = self.approve("r1", "n1", amount="90000000000000", policy=policy)
         self.assertTrue(result.allowed)
         with self.assertRaises(ValueError):
             Policy(frozenset({PAYEE}), Decimal("90000000000000.01"),
-                   max_daily_usd=Decimal("90000000000000.01"))
+                   max_daily_usd=Decimal("90000000000000.01"), account_id="fake-source-a")
 
     def test_no_approval_secret_fails_closed(self):
         result = authorize(PAYEE, "10", self.policy, approved=True, request_id="r1",
