@@ -1,5 +1,6 @@
 """Adversarial durability/replay tests with simulated funds only."""
 import os
+import time
 import tempfile
 import threading
 import unittest
@@ -25,10 +26,20 @@ class DurableGuardTests(unittest.TestCase):
         self.policy = Policy(frozenset({PAYEE}), Decimal("50"), max_daily_usd=Decimal("60"), account_id="fake-source-a")
 
     def approve(self, request_id, nonce, amount="10.00", payee=PAYEE, store=None, policy=None):
-        token = sign_approval(payee, amount, request_id, nonce, NOW + 120, SECRET, account_id="fake-source-a")
+        token = sign_approval(payee, amount, request_id, nonce, int(time.time()) + 120, SECRET, account_id="fake-source-a")
         return authorize(payee, amount, policy or self.policy, request_id=request_id,
                          approval_token=token, approval_secret=SECRET,
                          replay_store=store or self.store)
+
+    def test_midnight_does_not_reset_durable_budget(self):
+        midnight = (NOW // 86400 + 1) * 86400
+        with patch("Payment_guard.time.time", return_value=midnight-1):
+            self.assertTrue(self.approve("r1", "n1", amount="50").allowed)
+        with patch("Payment_guard.time.time", return_value=midnight+1):
+            self.assertFalse(self.approve("r2", "n2", amount="50",
+                                         store=SQLiteReplayStore(self.path)).allowed)
+        with patch("Payment_guard.time.time", return_value=midnight+86400):
+            self.assertTrue(self.approve("r2", "n2", amount="50").allowed)
 
     def test_durable_replay_after_reopening(self):
         self.assertTrue(self.approve("r1", "n1").allowed)
