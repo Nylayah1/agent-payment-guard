@@ -15,12 +15,12 @@ class AdversarialInputs(unittest.TestCase):
         timer = patch("Payment_guard.time.time", return_value=NOW)
         timer.start()
         self.addCleanup(timer.stop)
-        self.policy = Policy(frozenset({PAYEE}), Decimal("100"), max_daily_usd=Decimal("1000"))
+        self.policy = Policy(frozenset({PAYEE}), Decimal("100"), max_daily_usd=Decimal("1000"), account_id="fake-source-a")
 
     def decision(self, amount, request_id="request-test", token=None, payee=PAYEE):
         if token is None and isinstance(amount, str):
             try:
-                token = sign_approval(PAYEE, amount, request_id, "nonce-test", NOW + 120, SECRET)
+                token = sign_approval(PAYEE, amount, request_id, "nonce-test", NOW + 120, SECRET, account_id="fake-source-a")
             except ValueError:
                 token = ""
         return authorize(payee, amount, self.policy, request_id=request_id,
@@ -29,7 +29,7 @@ class AdversarialInputs(unittest.TestCase):
 
     def test_mutated_signed_bytes_always_denied(self):
         token = sign_approval(PAYEE, "9.99", "request-test", "nonce-test",
-                              NOW + 120, SECRET)
+                              NOW + 120, SECRET, account_id="fake-source-a")
         raw = base64.urlsafe_b64decode(token)
         self.assertTrue(self.decision("9.99", token=token).allowed)
         for position in range(len(raw)):
@@ -57,7 +57,7 @@ class AdversarialInputs(unittest.TestCase):
 
     def test_valid_token_rejects_altered_payment_amounts(self):
         token = sign_approval(PAYEE, "10", "request-test", "nonce-test",
-                              NOW + 120, SECRET)
+                              NOW + 120, SECRET, account_id="fake-source-a")
         for altered in ["9.99", "10.01", "100", "-10", "0.001"]:
             with self.subTest(value=altered):
                 self.assertFalse(self.decision(altered, token=token).allowed)
@@ -69,7 +69,7 @@ class AdversarialInputs(unittest.TestCase):
                     Policy(frozenset({PAYEE}), Decimal("100"), max_daily_usd=Decimal(value))
 
     def test_approval_is_not_transferable_between_payees(self):
-        signed = sign_approval(PAYEE, "9.99", "request-test", "nonce-test", NOW+120, SECRET)
+        signed = sign_approval(PAYEE, "9.99", "request-test", "nonce-test", NOW+120, SECRET, account_id="fake-source-a")
         self.assertFalse(self.decision("9.99", token=signed, payee="acct_elsewhere").allowed)
 
 
