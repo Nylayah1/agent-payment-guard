@@ -33,7 +33,11 @@ class Policy:
     require_approval: bool = True
     max_daily_usd: Decimal = Decimal("0")  # Deny by default until configured.
 
+    account_id: str = ""  # Explicit trusted source account; unset denies.
+
     def __post_init__(self):
+        if not isinstance(self.account_id, str) or len(self.account_id) > 256:
+            raise ValueError("Invalid account scope")
         if not isinstance(self.allowed_merchants, frozenset) or not all(
                 isinstance(v, str) and bool(v.strip()) for v in self.allowed_merchants):
             raise ValueError("Invalid payee allowlist")
@@ -63,34 +67,34 @@ class ReplayStore:
         with self.lock:
             if request_id in self.used_ids or (nonce is not None and ("nonce", nonce) in self.used_ids):
                 return False, "Replay or duplicate request"
-            spent = self.spent.get(utc_day, Decimal("0"))
+            spent = sum((value for stamp, value in self.spent.items() if stamp > now - 86400), Decimal("0"))
             if spent + amount > daily_cap:
                 return False, "Daily spending cap exceeded"
             self.used_ids.add(request_id)
             if nonce is not None:
                 self.used_ids.add(("nonce", nonce))
-            self.spent[utc_day] = spent + amount
+            self.spent[now] = self.spent.get(now, Decimal("0")) + amount
         return True, "Policy reservation passed; backend must enforce payment outcome"
 
 
-_MAC_DOMAIN = b"agent-payment-guard/approval/v1|"
+_MAC_DOMAIN = b"agent-payment-guard/approval/v2|"
 
 
 def _canonical(obj):
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
 
 
-def sign_approval(payee_id, amount_usd, request_id, nonce, expires_at, secret):
+def sign_approval(payee_id, amount_usd, request_id, nonce, expires_at, secret, *, account_id):
     """Backend ONLY, after authenticated human consent; never expose to an AI agent."""
     if not isinstance(secret, bytes) or len(secret) < 32:
         raise ValueError("Signing secret must be at least 32 bytes")
     amount = _usd(amount_usd)
     if amount is None or not all(isinstance(v, str) and bool(v) and len(v) <= 256
-                                 for v in (payee_id, request_id, nonce)):
+                                 for v in (payee_id, request_id, nonce, account_id)):
         raise ValueError("Invalid approval fields")
     if type(expires_at) is not int or expires_at <= 0:
         raise ValueError("Invalid expiration")
-    payload = {"payee_id": payee_id, "amount_usd": format(amount, ".2f"),
+    payload = {"account_id": account_id, "payee_id": payee_id, "amount_usd": format(amount, ".2f"),
                "currency": "USD", "request_id": request_id,
                "nonce": nonce, "expires_at": expires_at}
     data = _canonical(payload)
@@ -98,7 +102,7 @@ def sign_approval(payee_id, amount_usd, request_id, nonce, expires_at, secret):
     return base64.urlsafe_b64encode(data + b"." + mac).decode("ascii")
 
 
-def _approved_nonce(token, secret, payee_id, amount, request_id, now):
+def _approved_nonce(token, secret, payee_id, amount, request_id, now, account_id):
     if not isinstance(secret, bytes) or len(secret) < 32 or not isinstance(token, str) or len(token) > 4096:
         return None
     try:
@@ -111,10 +115,11 @@ def _approved_nonce(token, secret, payee_id, amount, request_id, now):
         payload = json.loads(data)
         if not isinstance(payload, dict) or data != _canonical(payload):
             return None
-        if set(payload) != {"payee_id", "amount_usd", "currency", "request_id", "nonce", "expires_at"}:
+        if set(payload) != {"account_id", "payee_id", "amount_usd", "currency", "request_id", "nonce", "expires_at"}:
             return None
         expiry = payload["expires_at"]
         if (type(expiry) is not int or not now < expiry <= now + 300
+                or payload["account_id"] != account_id
                 or payload["payee_id"] != payee_id
                 or payload["amount_usd"] != format(amount, ".2f")
                 or payload["currency"] != "USD"
@@ -139,6 +144,8 @@ def authorize(payee_id: str, amount_usd: str, policy: Policy,
     """
     if not isinstance(policy, Policy):
         return Decision(False, "Invalid policy")
+    if not policy.account_id.strip():
+        return Decision(False, "Explicit trusted account scope required")
     if not isinstance(payee_id, str) or not payee_id.strip():
         return Decision(False, "Missing payee ID")
     if payee_id not in policy.allowed_merchants:
@@ -157,7 +164,7 @@ def authorize(payee_id: str, amount_usd: str, policy: Policy,
         return Decision(False, "Invalid timestamp")
     nonce = None
     if policy.require_approval:
-        nonce = _approved_nonce(approval_token, approval_secret, payee_id, amount, request_id, when)
+        nonce = _approved_nonce(approval_token, approval_secret, payee_id, amount, request_id, when, policy.account_id)
         if nonce is None:
             return Decision(False, "Valid independent human approval required")
     try:
