@@ -34,7 +34,7 @@ class TwoGuardIntegrationTests(unittest.TestCase):
         self.checker = Guard(str(Path(self.temp.name) / "checker.sqlite"), self.ids)
         self.permission = grant(self.ids)
         self.policy = Policy(frozenset({PAYEE}), Decimal("200.00"),
-                             max_daily_usd=Decimal("300.00"))
+                             max_daily_usd=Decimal("300.00"), account_id="fake-source-a")
         self.store_path = str(Path(self.temp.name) / "payment.sqlite")
         self.store = SQLiteReplayStore(self.store_path)
         self.provider_calls = []
@@ -82,7 +82,7 @@ class TwoGuardIntegrationTests(unittest.TestCase):
         body = request["body"]
         token = (sign_approval(body["payee"], str(body["amount"]),
                  body["request_id"], "nonce-" + body["request_id"],
-                 NOW + 60, SECRET) if token_enabled else None)
+                 NOW + 60, SECRET, account_id="fake-source-a") if token_enabled else None)
         newer = guarded_dispatch(
             body["payee"], str(body["amount"]), self.policy,
             request_id=body["request_id"], approval_token=token,
