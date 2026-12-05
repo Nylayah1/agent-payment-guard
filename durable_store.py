@@ -30,7 +30,7 @@ class SQLiteReplayStore:
                 cents INTEGER NOT NULL CHECK(cents > 0),
                 created_at INTEGER NOT NULL
             )""")
-            conn.execute("CREATE INDEX IF NOT EXISTS reservations_day ON reservations(utc_day)")
+            conn.execute("CREATE INDEX IF NOT EXISTS reservations_created ON reservations(created_at)")
 
     def _connect(self):
         conn = sqlite3.connect(self.path, timeout=15, isolation_level=None)
@@ -66,8 +66,8 @@ class SQLiteReplayStore:
                     conn.execute("ROLLBACK")
                     return False, "Replay or duplicate request"
                 total = conn.execute(
-                    "SELECT COALESCE(SUM(cents), 0) FROM reservations WHERE utc_day = ?",
-                    (utc_day,),
+                    "SELECT COALESCE(SUM(cents), 0) FROM reservations WHERE created_at > ?",
+                    (now - 86400,),
                 ).fetchone()[0]
                 if total > cap_cents - cents:
                     conn.execute("ROLLBACK")
