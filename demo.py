@@ -21,6 +21,7 @@ def main():
         allowed_merchants=frozenset({"acct_fake_demo_001"}),
         max_transaction_usd=Decimal("25.00"),
         max_daily_usd=Decimal("40.00"),
+        account_id="fake-source-demo",
     )
     signing_key = secrets.token_bytes(32)  # Generated only inside fake backend
     ledger = ReplayStore()  # Demo only. Use a DURABLE store for real integration.
@@ -31,7 +32,7 @@ def main():
     # SIMULATED human consent: in real deployments this cannot be simulated.
     # A separate authenticated human approval service must verify consent.
     token = sign_approval(
-        payee, amount, request_id, nonce, int(time.time()) + 120, signing_key
+        payee, amount, request_id, nonce, int(time.time()) + 120, signing_key, account_id=policy.account_id
     )
     args = dict(
         request_id=request_id,
