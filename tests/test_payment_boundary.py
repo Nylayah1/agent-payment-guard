@@ -15,7 +15,7 @@ class BoundaryTests(unittest.TestCase):
         self.patch = patch("Payment_guard.time.time", return_value=NOW)
         self.patch.start()
         self.addCleanup(self.patch.stop)
-        self.policy = Policy(frozenset({PAYEE}), Decimal("20"), max_daily_usd=Decimal("25"))
+        self.policy = Policy(frozenset({PAYEE}), Decimal("20"), max_daily_usd=Decimal("25"), account_id="fake-source-a")
         self.store = ReplayStore()
         self.calls = []
 
@@ -26,7 +26,7 @@ class BoundaryTests(unittest.TestCase):
     def dispatch(self, payee=PAYEE, amount="10", request_id="r1", provider=None, token=None):
         if token is None:
             token = sign_approval(PAYEE, amount, request_id, "nonce-"+request_id,
-                                  NOW+60, SECRET)
+                                  NOW+60, SECRET, account_id="fake-source-a")
         return guarded_dispatch(payee, amount, self.policy, request_id=request_id,
                                 approval_token=token, approval_secret=SECRET,
                                 replay_store=self.store,
